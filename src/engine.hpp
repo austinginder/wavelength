@@ -46,7 +46,8 @@ PluginSetup pluginEffectSetup(const nlohmann::json &fx, const Job &job);
 // Resolve, create, load state, resolve and apply parameters. `context` prefixes errors.
 bool openPlugin(const PluginSetup &setup, const std::string &context, OpenedPlugin &out, std::string &err);
 
-// Note events for a track, sorted, note-offs first on ties.
+// Note events for a track, sorted, note-offs first on ties. A note that starts while its key is still held releases
+// the earlier one there, so no note-off ends a later note.
 std::vector<TimedEvent> scheduleNotes(const std::vector<Note> &notes, int sampleRate);
 // Adds the track's MIDI CC / pitch bend / pressure automation as events (sampled every 64
 // frames, only when the quantized value changes) and re-sorts.

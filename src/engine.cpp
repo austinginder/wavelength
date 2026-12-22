@@ -194,12 +194,31 @@ bool openPlugin(const PluginSetup &setup, const std::string &context, OpenedPlug
 }
 
 std::vector<TimedEvent> scheduleNotes(const std::vector<Note> &notes, int sampleRate) {
-    std::vector<TimedEvent> events;
+    // Plugins match a note-off to its key, not to one note: when a note starts while an earlier one on its key still
+    // sounds (a chord tone held over the bar line by 0.05 beats), the earlier note's off would end the new one. So the
+    // earlier note is released right where the new one starts, and the key's last off comes when the last of them ends.
+    struct Span { int64_t on, off; double velocity; };
+    std::map<std::pair<int, int>, std::vector<Span>> keys;
     for (const auto &n : notes) {
         const int64_t on = (int64_t)std::llround(n.start * sampleRate);
-        const int64_t off = std::max(on + 1, (int64_t)std::llround((n.start + n.length) * sampleRate));
-        events.push_back({on, true, n.key, n.channel, n.velocity});
-        events.push_back({off, false, n.key, n.channel, n.velocity});
+        keys[{n.channel, n.key}].push_back({on, std::max(on + 1, (int64_t)std::llround((n.start + n.length) * sampleRate)), n.velocity});
+    }
+    std::vector<TimedEvent> events;
+    for (auto &[id, spans] : keys) {
+        const auto [channel, key] = id;
+        std::stable_sort(spans.begin(), spans.end(), [](const Span &a, const Span &b) { return a.on < b.on; });
+        for (size_t i = 0; i < spans.size();) {
+            size_t e = i;   // notes that start together (a doubled note) sound together
+            int64_t off = 0;
+            for (; e < spans.size() && spans[e].on == spans[i].on; ++e) {
+                events.push_back({spans[e].on, true, key, channel, spans[e].velocity});
+                off = std::max(off, spans[e].off);
+            }
+            const bool again = e < spans.size() && spans[e].on < off;
+            for (size_t x = i; x < e; ++x) events.push_back({again ? spans[e].on : off, false, key, channel, spans[x].velocity});
+            if (again) spans[e].off = std::max(spans[e].off, off);   // a long note goes on past a short one inside it
+            i = e;
+        }
     }
     std::stable_sort(events.begin(), events.end(), [](const TimedEvent &a, const TimedEvent &b) {
         return a.frame != b.frame ? a.frame < b.frame : (!a.on && b.on);

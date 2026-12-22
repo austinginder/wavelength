@@ -113,6 +113,27 @@ if h["problems"] or [i["kind"] for i in h["info"]] != ["secondary dominant"]: sy
 PY
 )
 if [ -z "$lintread_why" ]; then echo "ok   lint: 12/8 bars, rests, a chorale at 130 BPM, a half-bar secondary dominant"; else echo "FAIL lint: $lintread_why"; fail=1; fi
+# notes that overlap on one key: a chord tone held past the next chord's start sounds on (its old note-off used to end the
+# new note), and a long note goes on past a short one inside it
+if [ -n "$("./$build/wavelength" plugins --json 2>/dev/null | python3 -c 'import json,sys; print("yes" if any(p["name"] == "Surge XT" for p in json.load(sys.stdin)["plugins"]) else "")')" ]; then
+  mkdir -p out/check/overlap
+  overlap_why=$(python3 - "./$build/wavelength" <<'PY' || echo "the check crashed"
+import array, json, math, subprocess, sys, wave
+d = "out/check/overlap/"
+json.dump({"tempo": 120, "leadIn": 0, "tail": 0.5, "stems": 16, "tracks": [
+    {"name": "Held", "plugin": "Surge XT", "preset": "Init Saw", "notes": [{"beat": 4 * b, "dur": 4.05, "key": 56} for b in range(4)]},
+    {"name": "Inside", "plugin": "Surge XT", "preset": "Init Saw", "notes": [{"beat": 0, "dur": 16, "key": 56}, {"beat": 4, "dur": 1, "key": 56}]}]}, open(d + "job.json", "w"))
+subprocess.run([sys.argv[1], "render", d + "job.json", "--out", d + "out", "--json"], capture_output=True, check=True)
+for name in ("01-held", "02-inside"):
+    with wave.open(d + "out/stems/" + name + ".wav") as w: sr = w.getframerate(); a = array.array("h", w.readframes(w.getnframes()))
+    bars = [math.sqrt(sum(v * v for v in a[2 * int((2 * b + 0.8) * sr):2 * int((2 * b + 1.8) * sr):2]) / sr) for b in range(4)]
+    if min(bars) < 0.5 * max(bars) or max(bars) < 100: sys.exit(print("%s: levels per bar %s" % (name, [round(b) for b in bars])))
+PY
+)
+  if [ -z "$overlap_why" ]; then echo "ok   overlapping notes on one key"; else echo "FAIL overlapping notes: $overlap_why"; fail=1; fi
+else
+  echo "skip overlapping notes: needs Surge XT"
+fi
 # late curves on buses and the master warn like on tracks; a bus fed only after its curve starts does not
 mkdir -p out/check/late-curves
 cat > out/check/late-curves/job.json <<'JOB'

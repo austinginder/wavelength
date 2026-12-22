@@ -320,7 +320,7 @@ Left out, each named in the render's warning (`wavelength samples --dspreset <na
 
 | Field | Meaning |
 |---|---|
-| `beat`, `dur` | Start and length in beats (quarter notes), through the tempo map. |
+| `beat`, `dur` | Start and length in beats (quarter notes), through the tempo map. Notes on one key may overlap (a chord tone held a little past the bar line, then played again): on plugin tracks the earlier one is released where the later one starts, and the key sounds until the last of them ends. |
 | `time`, `length` | Start and length in seconds (use instead of `beat`/`dur`). |
 | `key` | MIDI note number, or a name with C4 = 60: `"C4"`, `"F#3"`, `"Bb5"`. |
 | `vel` | 0..1; values above 1 are read as MIDI velocity 0..127. Default 0.8. |
