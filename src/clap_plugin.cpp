@@ -1,5 +1,7 @@
 #include "clap_plugin.hpp"
 
+#include "platform.hpp"
+
 #include "presets.hpp"
 
 #include <algorithm>
@@ -108,6 +110,7 @@ bool ClapPlugin::render(const Job &job, const std::vector<TimedEvent> &events, c
     std::string audioErr;
     Pacer pacer(realtime && !liveOutput, events, sr);   // track "realtime"
     std::thread worker([&] {
+        platform::flushDenormals();
         inst.audioThread = std::this_thread::get_id();
         const clap_plugin_t *pl = inst.plugin();
         if (!pl->start_processing(pl)) { audioErr = "plugin refused to start processing"; done = true; return; }

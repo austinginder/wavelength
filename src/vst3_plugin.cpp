@@ -530,6 +530,7 @@ bool Vst3Plugin::render(const Job &job, const std::vector<TimedEvent> &events, c
     latencySamples = (uint32_t)lat;
     Pacer pacer(realtime && !liveOutput, events, sr);   // track "realtime"
     std::thread worker([&] {
+        platform::flushDenormals();
         im.processor->setProcessing(true);
         const bool live = (bool)liveOutput;   // playing live: until liveOutput says stop
         const int64_t warm = (int64_t)(0.1 * sr), end = live ? INT64_MAX / 4 : total + lat;

@@ -13,6 +13,10 @@
 #include <sstream>
 #include <thread>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1035,6 +1039,12 @@ std::FILE *takeStdout() {
     if (!f) return stdout;
     dup2(STDERR_FILENO, STDOUT_FILENO);
     return f;
+#endif
+}
+
+void flushDenormals() {
+#if defined(__x86_64__) || defined(_M_X64)
+    _mm_setcsr(_mm_getcsr() | 0x8040);   // flush to zero (0x8000) and denormals are zero (0x0040)
 #endif
 }
 

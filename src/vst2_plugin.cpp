@@ -364,6 +364,7 @@ bool Vst2Plugin::render(const Job &job, const std::vector<TimedEvent> &events, c
     std::atomic<bool> done{false};
     Pacer pacer(realtime && !liveOutput, events, sr);   // track "realtime"
     std::thread worker([&] {
+        platform::flushDenormals();
         const int64_t warm = (int64_t)(0.1 * sr), end = total + lat;
         size_t next = 0;
         std::vector<float> lastAuto(autos.size(), NAN);

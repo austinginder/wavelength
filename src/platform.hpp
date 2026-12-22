@@ -144,6 +144,11 @@ void pumpEvents(double ms);
 // stderr. Returns the stream for Wavelength's output.
 std::FILE *takeStdout();
 
+// Round numbers too small for a normal float (under about 1e-38) to zero on this thread, as DAWs do on their audio
+// threads. A decaying reverb or filter ends in them, and Intel and AMD processors compute them many times slower.
+// Nothing changes on ARM, which computes them at full speed.
+void flushDenormals();
+
 // Leave without running static destructors (JUCE plugins crash in them at exit).
 [[noreturn]] void quickExit(int code);
 

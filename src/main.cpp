@@ -2089,6 +2089,7 @@ int run(int argc, char **argv);
 // exits. Everything useful is written by then, so leave without running them.
 int main(int argc, char **argv) {
     platform::init(argc, argv);
+    platform::flushDenormals();
     const int code = run(argc, argv);
     std::fflush(OUT);
     std::fflush(stderr);
