@@ -184,10 +184,11 @@ json analyzeHarmony(const Job &job, const HarmonyOptions &o) {
         }
     json out = {{"keys", json::array()}, {"bars", json::array()}, {"problems", json::array()}, {"info", json::array()}};
     if (notes.empty()) return out;
-    const int bars = M.barIndex(end - 1e-9) + 1;
+    const double kEdge = 1e-3;   // a note ending on a bar line stops there: its end comes from rounded seconds
+    const int bars = M.barIndex(end - kEdge) + 1;
     std::vector<std::vector<size_t>> byBar((size_t)bars);
     for (size_t i = 0; i < notes.size(); ++i) {
-        const int a = std::max(0, M.barIndex(notes[i].b0)), z = std::min(bars - 1, M.barIndex(notes[i].b1 - 1e-9));
+        const int a = std::max(0, M.barIndex(notes[i].b0)), z = std::min(bars - 1, std::max(a, M.barIndex(notes[i].b1 - kEdge)));
         for (int b = a; b <= z; ++b) byBar[(size_t)b].push_back(i);
     }
     // sample every 16th: each distinct sounding pitch class weighs its time, the bass gets as much again.
@@ -321,6 +322,26 @@ json analyzeHarmony(const Job &job, const HarmonyOptions &o) {
         out["keys"].push_back(k);
         b = e + 1;
     }
+    // ---- the chords the job declares ----
+    struct Declared { double beat; std::string name; unsigned pcs; };
+    std::vector<Declared> declared;
+    for (auto &[beat, name] : job.chords) {
+        ChordTones t;
+        std::string err;
+        if (parseChordName(name, t, err)) declared.push_back({beat, name, t.pcs});
+    }
+    // the tones the chords from b0 to b1 allow (0 = none declared there)
+    auto allowed = [&](double b0, double b1) {
+        unsigned pcs = 0;
+        for (size_t i = 0; i < declared.size(); ++i)
+            if (declared[i].beat < b1 - 1e-6 && (i + 1 == declared.size() || declared[i + 1].beat > b0 + 1e-6)) pcs |= declared[i].pcs;
+        return pcs;
+    };
+    auto declaredAt = [&](double beat) {
+        const Declared *d = nullptr;
+        for (auto &c : declared) if (c.beat <= beat + 1e-6) d = &c;
+        return d;
+    };
     // ---- chords and bars outside their key ----
     std::vector<Chord> chord((size_t)bars);
     std::vector<bool> outside((size_t)bars, false);
@@ -329,20 +350,28 @@ json analyzeHarmony(const Job &job, const HarmonyOptions &o) {
     for (int b = 0; b < bars; ++b) {
         chord[(size_t)b] = chordOf(all[(size_t)b], bassNote[(size_t)b], sharpKey(key[(size_t)b].tonic, key[(size_t)b].minor));
         const K &k = key[(size_t)b];
+        const unsigned meant = allowed(bs(b), bs(b + 1));   // declared chords belong, in the key or not
         double total = 0, off = 0;
         for (int p = 0; p < 12; ++p) {
             total += harm[(size_t)b][(size_t)p];
-            if (!inKey(p, k.tonic, k.minor, k.mode)) off += harm[(size_t)b][(size_t)p];
+            if (!inKey(p, k.tonic, k.minor, k.mode) && !(meant >> p & 1)) off += harm[(size_t)b][(size_t)p];
         }
         if (total > 0 && off >= 0.5 && off / total >= 0.2) {
             outside[(size_t)b] = true;
             for (int p = 0; p < 12; ++p)
-                if (!inKey(p, k.tonic, k.minor, k.mode) && harm[(size_t)b][(size_t)p] >= 0.1 * off) outPcs[(size_t)b].push_back(p);
+                if (!inKey(p, k.tonic, k.minor, k.mode) && !(meant >> p & 1) && harm[(size_t)b][(size_t)p] >= 0.1 * off) outPcs[(size_t)b].push_back(p);
         }
         json row = {{"bar", b + 1}, {"chord", chord[(size_t)b].name()}, {"key", keyLabel(k.tonic, k.minor, k.mode)}};
         const bool sk = sharpKey(key[(size_t)b].tonic, key[(size_t)b].minor);
         const Chord c0 = chordOf(half0[(size_t)b], -1, sk), c1 = chordOf(half1[(size_t)b], -1, sk);
         if (c0.root >= 0 && c1.root >= 0 && c0.name() != c1.name()) row["halves"] = {c0.name(), c1.name()};
+        if (meant) {   // the declared chords of the bar, in order ("C#m/B", or "Am>E" for two)
+            const Declared *first = declaredAt(bs(b));
+            std::string name = first ? first->name : "";
+            for (auto &d : declared)
+                if (d.beat > bs(b) + 1e-6 && d.beat < bs(b + 1) - 1e-6) name += (name.empty() ? "" : ">") + d.name;
+            row["declared"] = name;
+        }
         if (outside[(size_t)b]) {
             json names = json::array();
             for (int p : outPcs[(size_t)b]) names.push_back(pcName(p, sharpKey(k.tonic, k.minor)));
@@ -423,6 +452,8 @@ json analyzeHarmony(const Job &job, const HarmonyOptions &o) {
                 char held[32];
                 std::snprintf(held, sizeof held, "%.1f", e - s);
                 const K &k = key[(size_t)b];
+                const unsigned meant = allowed(s, e);   // two tones of the declared chord (a maj7, a slash bass) are meant
+                if ((meant >> (hi.key % 12) & 1) && (meant >> (lo.key % 12) & 1)) continue;
                 if (inKey(hi.key % 12, k.tonic, k.minor, k.mode) && inKey(lo.key % 12, k.tonic, k.minor, k.mode)) {
                     // both notes belong to the key: a rub (a major 7th voiced under its root, a suspension, a part
                     // one chord early or late). Grouped per pair of tracks; worth a look, not an error.
@@ -439,6 +470,37 @@ json analyzeHarmony(const Job &job, const HarmonyOptions &o) {
                                            {"detail", job.tracks[hi.track].name + " " + keyName(hi.key) + " against " + job.tracks[lo.track].name + " " +
                                                           keyName(lo.key) + ": " + (d == 1 ? "minor 2nd" : "minor 9th") + " held " + held + " beats"}});
             }
+    }
+    // ---- a part playing another chord: a bar where it sounds two beats or more and no note is in the declared one ----
+    for (int b = 0; b < bars && !declared.empty(); ++b) {
+        const unsigned meant = allowed(bs(b), bs(b + 1));
+        if (!meant || !key[(size_t)b].checks || !inRange(bs(b))) continue;
+        struct Part { double beats = 0; bool in = false; std::vector<int> keys; };
+        std::map<size_t, Part> parts;
+        for (size_t i : byBar[(size_t)b]) {
+            const N &n = notes[i];
+            const double len = std::min(n.b1, bs(b + 1)) - std::max(n.b0, bs(b));
+            if (len < 0.1) continue;   // the end of a note held over the bar line
+            Part &p = parts[n.track];
+            p.beats += len;
+            if (meant >> (n.key % 12) & 1) p.in = true;
+            else if (std::find(p.keys.begin(), p.keys.end(), n.key) == p.keys.end()) p.keys.push_back(n.key);
+        }
+        for (auto &[track, p] : parts) {
+            if (p.in || p.beats < 2) continue;
+            const bool sk = sharpKey(key[(size_t)b].tonic, key[(size_t)b].minor);
+            json names = json::array();
+            std::string list;
+            for (int k : p.keys) { names.push_back(keyName(k)); list += (list.empty() ? "" : " ") + keyName(k); }
+            std::string tones, chordName;
+            for (int pc = 0; pc < 12; ++pc) if (meant >> pc & 1) tones += (tones.empty() ? "" : " ") + pcName(pc, sk);
+            const Declared *at = declaredAt(bs(b));
+            for (auto &d : declared)
+                if (&d == at || (d.beat > bs(b) + 1e-6 && d.beat < bs(b + 1) - 1e-6)) chordName += (chordName.empty() ? "" : ">") + d.name;
+            out["problems"].push_back({{"kind", "off chord"}, {"bars", {b + 1, b + 1}}, {"at", "bar " + std::to_string(b + 1)}, {"tracks", {job.tracks[track].name}},
+                                       {"chord", chordName}, {"notes", names},
+                                       {"detail", job.tracks[track].name + " plays " + list + ", none of them in the declared " + chordName + " (" + tones + ")"}});
+        }
     }
     out["rubs"] = json::array();
     for (auto &[pair, r] : rubs) out["rubs"].push_back(r);
@@ -509,12 +571,28 @@ bool parseChordName(const std::string &in, ChordTones &c, std::string &err) {
     else if (eat("min") || eat("m") || eat("-")) c.third = 3;
     else if (eat("dim") || eat("o")) { c.third = 3; c.fifth = 6; dim = true; }
     else if (eat("aug") || eat("+")) c.fifth = 8;
-    if (eat("13") || eat("11") || eat("9") || eat("7")) c.seventh = maj7 ? 11 : dim ? 9 : 10;
+    std::vector<int> added;   // tones the symbol names that a "follow" curve has no word for
+    if (eat("13")) { c.seventh = maj7 ? 11 : dim ? 9 : 10; added = {2, 5, 9}; }
+    else if (eat("11")) { c.seventh = maj7 ? 11 : dim ? 9 : 10; added = {2, 5}; }
+    else if (eat("9")) { c.seventh = maj7 ? 11 : dim ? 9 : 10; added = {2}; }
+    else if (eat("7")) c.seventh = maj7 ? 11 : dim ? 9 : 10;
     else if (eat("5")) c.third = -1;
-    else eat("6");   // an added sixth: no tone to follow
+    else if (eat("add9")) added = {2};
+    else if (eat("6")) added = {9};
     if (eat("b5") || eat("-5")) c.fifth = 6;
     if (eat("sus4") || eat("sus")) c.third = 5;
     else if (eat("sus2")) c.third = 2;
+    added.push_back(0);
+    for (int iv : {c.third, c.fifth, c.seventh}) if (iv >= 0) added.push_back(iv);
+    for (int iv : added) c.pcs |= 1u << ((c.root + iv) % 12);
+    if (const size_t slash = in.find('/'); slash != std::string::npos) {   // a bass the chord sits on: "Fm/B"
+        size_t at = in.find_first_not_of(' ', slash + 1);
+        if (at != std::string::npos && std::toupper((unsigned char)in[at]) >= 'A' && std::toupper((unsigned char)in[at]) <= 'G') {
+            int pc = base[std::toupper((unsigned char)in[at]) - 'A'];
+            while (++at < in.size() && (in[at] == '#' || in[at] == 'b')) pc += in[at] == '#' ? 1 : -1;
+            c.pcs |= 1u << ((pc % 12 + 12) % 12);
+        }
+    }
     return true;
 }
 

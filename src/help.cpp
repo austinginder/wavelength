@@ -216,7 +216,9 @@ Usage:
       Harmony check on the notes: the key of every stretch of bars (the job's "keys", --key, or
       detected), a chord chart with --chords, one- or two-bar chords outside the key that go
       straight back (heard as a key change), clashes (a minor 2nd/9th held a beat, one note outside
-      the key) and in-key rubs grouped per pair of tracks.
+      the key) and in-key rubs grouped per pair of tracks. A job that declares its "chords" is read
+      against them: a declared chord (and its slash bass, "Fm/B") is never a problem, and a part that
+      plays a bar with none of the chord's tones is.
   wavelength save [song] [-m MESSAGE] [--json]
       Saves a revision of the song (docs/song-format.md): the job and the manifest's source, notes and
       media files, in history/ inside the song folder. The first save writes the manifest,

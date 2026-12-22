@@ -1583,12 +1583,12 @@ int lintHarmony(const Args &a, const Job &job, const std::vector<size_t> &tracks
     for (auto &k : r["keys"])
         std::fprintf(OUT, "key: %-9s bars %d-%d (%s%s)\n", k["key"].get<std::string>().c_str(), k["from"].get<int>(), k["to"].get<int>(),
                      k["source"].get<std::string>().c_str(), k.contains("checks") ? ", checks off" : "");
-    if (a.has("--chords")) {   // a chord chart, 8 bars a line; "F>E" = the chord changes halfway through the bar
+    if (a.has("--chords")) {   // a chord chart, 8 bars a line; "F>E" = the chord changes halfway through the bar. A job's own "chords" show as written
         std::string line;
         int n = 0;
         for (auto &b : r["bars"]) {
             if (n % 8 == 0) { if (!line.empty()) std::fprintf(OUT, "%s\n", line.c_str()); char h[16]; std::snprintf(h, sizeof h, "  %4d:", b["bar"].get<int>()); line = h; }
-            std::string c = b.contains("halves") ? b["halves"][0].get<std::string>() + ">" + b["halves"][1].get<std::string>() : b["chord"].get<std::string>();
+            std::string c = b.contains("declared") ? b["declared"].get<std::string>() : b.contains("halves") ? b["halves"][0].get<std::string>() + ">" + b["halves"][1].get<std::string>() : b["chord"].get<std::string>();
             if (b.contains("outside")) c += "!";
             char cell[24];
             std::snprintf(cell, sizeof cell, " %-9s", c.c_str());

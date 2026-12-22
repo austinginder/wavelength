@@ -24,6 +24,9 @@ struct HarmonyOptions {
     double fromBeat = -1e18, toBeat = 1e18;   // report range
 };
 
+// A job that declares its "chords" is read against them: bars whose notes outside the key belong to the declared
+// chord are no key change, two tones of it (its slash bass too: "Fm/B") are no clash, and a part that plays a bar
+// with none of the chord's tones is reported ("off chord").
 // {"keys": [{from, to, key, source}], "bars": [{bar, chord, key, outside: [...]}],
 //  "problems": [{kind, bars, at, key, chord, notes, detail}], "info": [...]}
 nlohmann::json analyzeHarmony(const Job &job, const HarmonyOptions &o);
@@ -33,8 +36,9 @@ nlohmann::json analyzeHarmony(const Job &job, const HarmonyOptions &o);
 std::string unpitchedReason(const Track &t, const std::string &baseDir);
 
 // A chord symbol's tones as semitones above its root: "C#m", "Bb7", "F#m7b5", "Gsus4", "Dmaj7", "A5",
-// "E/G#" (the bass after the slash is ignored). -1 = the chord has no such tone.
-struct ChordTones { int root = -1, third = 4, fifth = 7, seventh = -1; };
+// "E/G#". -1 = the chord has no such tone. `pcs` has a bit per pitch class (bit 0 = C) the chord allows: its
+// tones, the 6th, 9th, 11th or 13th its symbol names, and the bass after a slash.
+struct ChordTones { int root = -1, third = 4, fifth = 7, seventh = -1; unsigned pcs = 0; };
 bool parseChordName(const std::string &s, ChordTones &c, std::string &err);
 
 // The chords of a job's melodic tracks as lint --harmony reads them: one per bar, or per half bar when

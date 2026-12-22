@@ -210,7 +210,8 @@ void replaceFollow(json &j, const std::function<json(const json &)> &f) {
 }
 
 // "chords": [[beat, "C#m"], ...] or [{"bar": 9, "chord": "C#m"}, {"beat": 36, "chord": "A"}]
-std::vector<std::pair<double, ChordTones>> parseChordList(const json &list, const MeterMap &meter) {
+std::vector<std::pair<double, ChordTones>> parseChordList(const json &list, const MeterMap &meter,
+                                                          std::vector<std::pair<double, std::string>> *names = nullptr) {
     if (!list.is_array()) throw std::runtime_error("\"chords\" is a list: [[beat, \"C#m\"], ...] or [{\"bar\": 1, \"chord\": \"C#m\"}, ...]");
     std::vector<std::pair<double, ChordTones>> out;
     for (const auto &c : list) {
@@ -226,8 +227,10 @@ std::vector<std::pair<double, ChordTones>> parseChordList(const json &list, cons
         std::string err;
         if (!parseChordName(name, t, err)) throw std::runtime_error("\"chords\": " + err);
         out.push_back({beat, t});
+        if (names) names->push_back({beat, name});
     }
     std::stable_sort(out.begin(), out.end(), [](auto &a, auto &b) { return a.first < b.first; });
+    if (names) std::stable_sort(names->begin(), names->end(), [](auto &a, auto &b) { return a.first < b.first; });
     return out;
 }
 
@@ -383,9 +386,10 @@ bool parseJob(const json &jobIn, const std::string &baseDir, Job &out, std::stri
         // curves that follow the chords ({"follow": "root", "octave": 4}) become step curves first: from the
         // job's "chords", or the chords lint --harmony reads from the notes
         const MeterMap meter = MeterMap::fromJob(j);
+        out.chords.clear();
         if (hasFollow(j)) {
             std::vector<std::pair<double, ChordTones>> chords;
-            if (j.contains("chords")) chords = parseChordList(j["chords"], meter);
+            if (j.contains("chords")) chords = parseChordList(j["chords"], meter, &out.chords);
             else {
                 json plain = j;
                 replaceFollow(plain, [](const json &) { return json{{"value", 1.0}}; });
@@ -397,7 +401,7 @@ bool parseJob(const json &jobIn, const std::string &baseDir, Job &out, std::stri
                 chords = parseChordList(detected, meter);
             }
             replaceFollow(j, [&](const json &spec) { return followCurve(spec, chords); });
-        } else if (j.contains("chords")) parseChordList(j["chords"], meter);   // still check it
+        } else if (j.contains("chords")) parseChordList(j["chords"], meter, &out.chords);
         out.baseDir = baseDir;
         out.parallel = j.value("parallel", -1);
         out.retries = std::clamp(j.value("retries", 2), 0, 10);

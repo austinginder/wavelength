@@ -113,6 +113,31 @@ if h["problems"] or [i["kind"] for i in h["info"]] != ["secondary dominant"]: sy
 PY
 )
 if [ -z "$lintread_why" ]; then echo "ok   lint: 12/8 bars, rests, a chorale at 130 BPM, a half-bar secondary dominant"; else echo "FAIL lint: $lintread_why"; fail=1; fi
+# declared chords: C#m, Fm, G#, G over a held B is what the job says it is (no clash, no key change); a melody over the
+# wrong bar is "off chord", and a bass the chords don't name still rubs
+mkdir -p out/check/lint-chords
+chords_why=$(python3 - "./$build/wavelength" <<'PY' || echo "the check crashed"
+import json, subprocess, sys
+f = "out/check/lint-chords/job.json"
+pads = [(56, 61, 64), (56, 60, 65), (56, 60, 63), (55, 59, 62)]
+def lint(melody, chords):
+    t = lambda n, notes: {"name": n, "plugin": "builtin:synth", "preset": "PD Warm", "notes": [{"beat": b, "dur": d, "key": k} for b, d, k in notes]}
+    job = {"tempo": 130, "keys": [{"bar": 1, "key": "C# minor"}], "tracks": [t("Pad", [(4 * i, 4, k) for i, c in enumerate(pads) for k in c]), t("Bass", [(0, 16, 35)]), t("Lead", melody)]}
+    if chords: job["chords"] = [[4 * i, c] for i, c in enumerate(chords)]
+    json.dump(job, open(f, "w"))
+    r = json.loads(subprocess.run([sys.argv[1], "lint", f, "--harmony", "--chords", "--json"], capture_output=True, text=True).stdout)
+    return r["problems"], [b.get("declared") for b in r["bars"]], r["rubs"]
+over = ["C#m/B", "Fm/B", "G#/B", "G/B"]
+fits = [(0, 4, 68), (4, 4, 72), (8, 4, 75), (12, 4, 74)]
+p, chart, rubs = lint(fits, over)
+if p or rubs or chart != over: sys.exit(print("a declared progression over B: problems %s, rubs %s, chart %s" % (p[:2], rubs[:2], chart)))
+if not lint(fits, None)[0]: sys.exit(print("the same notes without chords should have problems"))
+if not any(x["tracks"] == ["Pad", "Bass"] for x in lint(fits, ["C#m", "Fm", "G#", "G"])[2]): sys.exit(print("chords without the slash bass should rub against it"))
+wrong = lint([(0, 4, 68), (4, 4, 72), (8, 4, 75), (12, 2, 73), (14, 2, 68)], over)[0]   # C# G# over G
+if [(x["bars"], x["tracks"]) for x in wrong if x["kind"] == "off chord"] != [([4, 4], ["Lead"])]: sys.exit(print("a melody over the wrong bar: %s" % wrong))
+PY
+)
+if [ -z "$chords_why" ]; then echo "ok   lint: declared chords, a slash bass, a part off its chord"; else echo "FAIL lint chords: $chords_why"; fail=1; fi
 # notes that overlap on one key: a chord tone held past the next chord's start sounds on (its old note-off used to end the
 # new note), and a long note goes on past a short one inside it
 if [ -n "$("./$build/wavelength" plugins --json 2>/dev/null | python3 -c 'import json,sys; print("yes" if any(p["name"] == "Surge XT" for p in json.load(sys.stdin)["plugins"]) else "")')" ]; then
