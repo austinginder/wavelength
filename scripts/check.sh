@@ -1264,6 +1264,31 @@ a = json.load(sys.stdin)
 sys.exit(0 if a["pitch"]["note"] == "C3" and a["lufs"] > -30 and a["stereo"]["width"] > 0.1 else 1)' || gate_why="${gate_why:+$gate_why; }the phaser lost the pitch, the level or its width"
 fi
 if [ -n "$gate_why" ]; then echo "FAIL gate/phaser: $gate_why"; fail=1; else echo "ok   gate/phaser: a noise gate closes on a quiet tone, a phaser keeps pitch and widens"; fi
+# amp: a loud 1310 Hz tone at full drive gains harmonics, starts when it went in, and its aliases (harmonics past 24 kHz
+# folding back) stay 60 dB under it
+rm -rf out/check/amp && mkdir -p out/check/amp
+python3 - <<'PY'
+import math, struct
+x = [0.5 * math.sin(2 * math.pi * 1310 * i / 48000) if i >= 4800 else 0.0 for i in range(57600)]
+d = struct.pack('<%dh' % len(x), *[int(v * 32767) for v in x])
+open('out/check/amp/tone.wav', 'wb').write(b'RIFF' + struct.pack('<I', 36 + len(d)) + b'WAVE' + b'fmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 48000, 96000, 2, 16) + b'data' + struct.pack('<I', len(d)) + d)
+PY
+echo '{"tempo": 60, "leadIn": 0, "tail": 0, "stems": "none", "tracks": [{"name": "Guitar", "plugin": "builtin:audio", "clips": [{"file": "tone.wav", "beat": 0, "fadeIn": 0, "fadeOut": 0}], "fx": [{"type": "amp", "drive": 36, "cab": "none"}]}]}' > out/check/amp/job.json
+if "./$build/wavelength" render out/check/amp/job.json --out out/check/amp/out --json > /dev/null 2>&1 && amp_why=$(python3 - <<'PY'
+import cmath, math, struct, sys
+f = open('out/check/amp/out/mix.wav', 'rb').read(); i = 12
+while f[i:i + 4] != b'data': i += 8 + struct.unpack('<I', f[i + 4:i + 8])[0]
+n = struct.unpack('<I', f[i + 4:i + 8])[0]; x = struct.unpack('<%df' % (n // 4), f[i + 8:i + 8 + n])[::2]
+start = next(k for k, v in enumerate(x) if abs(v) > 0.02)
+seg = x[9600:33600]; win = [0.5 - 0.5 * math.cos(2 * math.pi * k / len(seg)) for k in range(len(seg))]
+db = lambda hz: 20 * math.log10(abs(sum(v * w * cmath.exp(-2j * math.pi * hz * k / 48000) for k, (v, w) in enumerate(zip(seg, win)))) + 1e-9)
+one, two, three = db(1310), db(2620), db(3930)
+alias = max(db(abs(48000 - k * 1310)) for k in range(20, 36))
+if abs(start - 4800) > 12: print('starts at sample %d, not 4800' % start)
+elif three < one - 20 or two < one - 50: print('harmonics %.0f and %.0f dB' % (two - one, three - one))
+elif alias > one - 60: print('aliases %.0f dB under the tone' % (one - alias))
+PY
+) && [ -z "$amp_why" ]; then echo "ok   amp: harmonics, no aliases, on time"; else echo "FAIL amp: ${amp_why:-the job did not render}"; fail=1; fi
 # additive oscillator: a 200-partial saw at C7 sounds C7 and nothing aliases below its fundamental (every component
 # under 1.9 kHz at least 60 dB under it: the partials above 0.45 x the sample rate are left out); an inharmonic,
 # shifted and panned set plays through a unison as a bank of sines

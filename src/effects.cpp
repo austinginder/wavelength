@@ -1234,6 +1234,94 @@ struct Gate : Effect {
     }
 };
 
+// guitar amp: a tightening high-pass and a mid push, two tube stages (the first bent off centre for even harmonics), a
+// tone stack, a power stage and a speaker cabinet. The stages run at 4x the rate through linear-phase FIRs, so high gain
+// adds the amp's harmonics and not their aliases; what the filters delay is taken back.
+struct Amp : Effect {
+    Envelope drive, mix;
+    double tight, bass, mid, treble, presence, level;
+    std::string cab;
+    Amp(const json &j, const Job &job) {
+        label = "amp";
+        drive = param(j, "drive", 30, job.tempo);
+        mix = param(j, "mix", 1, job.tempo);
+        tight = std::max(10.0, j.value("tight", 100.0));
+        bass = j.value("bass", 0.0); mid = j.value("mid", 0.0); treble = j.value("treble", 0.0);
+        presence = j.value("presence", 0.0); level = j.value("level", 0.0);
+        cab = j.value("cab", std::string("4x12"));
+        if (cab != "4x12" && cab != "1x12" && cab != "none") throw std::runtime_error("amp: \"cab\" is 4x12, 1x12 or none");
+        checkKeys(j, {"drive", "mix", "tight", "bass", "mid", "treble", "presence", "level", "cab"}, *this);
+    }
+    void run(std::vector<float> &x, double sr) const {
+        constexpr int kOver = 4, kHalf = 16, kTaps = 2 * kHalf * kOver + 1;   // each FIR delays by kHalf samples of the song's rate
+        static const std::vector<double> fir = [] {
+            std::vector<double> h((size_t)kTaps);
+            double sum = 0;
+            for (int i = 0; i < kTaps; ++i) {
+                const double d = (i - (kTaps - 1) / 2.0) * 0.92 / kOver, w = 2 * dsp::kPi * i / (kTaps - 1);
+                h[(size_t)i] = (std::fabs(d) < 1e-9 ? 1.0 : std::sin(dsp::kPi * d) / (dsp::kPi * d)) * (0.42 - 0.5 * std::cos(w) + 0.08 * std::cos(2 * w));
+                sum += h[(size_t)i];
+            }
+            for (double &v : h) v /= sum;
+            return h;
+        }();
+        using B = dsp::Biquad;
+        const double osr = sr * kOver;
+        B pre[3], mid1[2], tone[3], speaker[6];
+        pre[0].set(B::HighPass, tight, 0.8, 0, sr); pre[1].set(B::Peak, 750, 0.6, 5, sr);
+        pre[2].set(B::HighShelf, 1400, 0.6, 10, sr);   // the bright cap: the pick and the top strings drive the first stage hardest
+        mid1[0].set(B::HighPass, 70, 0.707, 0, osr); mid1[1].set(B::LowPass, 9000, 0.6, 0, osr);
+        tone[0].set(B::LowShelf, 150, 0.707, bass, osr); tone[1].set(B::Peak, 650, 0.7, mid, osr); tone[2].set(B::HighShelf, 2200, 0.707, treble, osr);
+        int speakers = 0;
+        auto add = [&](B::Type t, double f, double q, double db) { speaker[speakers++].set(t, f, q, db, sr); };
+        if (cab == "4x12") {
+            add(B::HighPass, 72, 0.8, 0); add(B::Peak, 115, 1, 3); add(B::Peak, 420, 0.8, -5); add(B::Peak, 2900, 0.8, 7 + presence);
+            add(B::LowPass, 5600, 0.9, 0); add(B::LowPass, 6500, 0.65, 0);
+        } else if (cab == "1x12") {
+            add(B::HighPass, 105, 0.8, 0); add(B::Peak, 500, 0.8, -2); add(B::Peak, 2200, 0.8, 5 + presence); add(B::LowPass, 6000, 0.8, 0); add(B::LowPass, 7000, 0.6, 0);
+        } else if (presence != 0) add(B::Peak, 3000, 0.8, presence);
+        const double bias = 0.25, rest = std::tanh(bias), out = 0.4 * dbToLin(level);
+        const long n = (long)x.size();
+        std::vector<double> in((size_t)kHalf * 2 + 1, 0.0), up((size_t)kTaps, 0.0);   // the last inputs and the last 4x samples, as rings
+        size_t ip = 0, uq = 0;
+        long silent = 0;
+        std::vector<float> dry = x;
+        for (long i = 0; i < n + 2 * kHalf; ++i) {
+            double v = i < n ? dry[(size_t)i] : 0;
+            silent = std::fabs(v) < 1e-7 ? silent + 1 : 0;
+            if (silent > (long)sr) { if (i >= 2 * kHalf) x[(size_t)(i - 2 * kHalf)] = 0; continue; }   // a rest longer than the tail
+            for (B &b : pre) v = b.process(v);
+            ip = (ip + 1) % in.size(); in[ip] = v;
+            const double g = drive.constant() ? drive.at(0) : drive.at(std::min(i, n - 1) / sr), g1 = dbToLin(0.6 * g), g2 = dbToLin(0.4 * g);
+            for (int p = 0; p < kOver; ++p) {
+                double u = 0;
+                for (size_t k = 0, at = ip; k < in.size(); ++k, at = at ? at - 1 : in.size() - 1) {
+                    const size_t t = k * kOver + (size_t)p;
+                    if (t < (size_t)kTaps) u += fir[t] * in[at];
+                }
+                u = std::tanh(u * kOver * g1 + bias) - rest;
+                for (B &b : mid1) u = b.process(u);
+                u = std::tanh(u * g2);
+                for (B &b : tone) u = b.process(u);
+                uq = (uq + 1) % up.size(); up[uq] = std::tanh(1.3 * u);
+                if (p == 0 && i >= 2 * kHalf) {   // back to the song's rate
+                    double y = 0;
+                    for (size_t k = 0, at = uq; k < up.size(); ++k, at = at ? at - 1 : up.size() - 1) y += fir[k] * up[at];
+                    for (int s = 0; s < speakers; ++s) y = speaker[s].process(y);
+                    x[(size_t)(i - 2 * kHalf)] = (float)(y * out);
+                }
+            }
+        }
+        for (long i = 0; i < n; ++i) x[(size_t)i] = blend(dry[(size_t)i], x[(size_t)i], mix.constant() ? mix.at(0) : mix.at(i / sr));
+    }
+    bool process(Audio &a, const FxContext &c, std::string &) override {
+        const bool mono = a.left == a.right;
+        run(a.left, c.job.sampleRate);
+        if (mono) a.right = a.left; else run(a.right, c.job.sampleRate);
+        return true;
+    }
+};
+
 // phaser: a cascade of first-order all-pass stages whose corner sweeps between floor and ceiling (exponentially, a sine
 // LFO per channel, the right one `spread` of a cycle on), mixed with the dry signal into notches; feedback around it
 struct Phaser : Effect {
@@ -1958,7 +2046,7 @@ double truePeakDb(const Audio &a) {
 
 std::vector<std::string> builtinEffectTypes() {
     return {"gain", "eq", "filter", "delay", "reverb", "convolve", "compressor", "limiter", "saturate", "clip", "chorus", "width", "duck",
-            "tremolo", "pan", "gate", "phaser", "rotary", "autowah", "bitcrush", "vibrato", "pitch", "tune", "ringmod", "tapestop", "repeat", "multiband", "patch"};
+            "tremolo", "pan", "gate", "phaser", "amp", "rotary", "autowah", "bitcrush", "vibrato", "pitch", "tune", "ringmod", "tapestop", "repeat", "multiband", "patch"};
 }
 
 std::unique_ptr<Effect> makeEffect(const json &j, const Job &job, const std::string &context, std::string &err) {
@@ -1985,6 +2073,7 @@ std::unique_ptr<Effect> makeEffect(const json &j, const Job &job, const std::str
             else if (t == "pan") fx = std::make_unique<Pan>(j, job);
             else if (t == "gate") fx = std::make_unique<Gate>(j, job, err);
             else if (t == "phaser") fx = std::make_unique<Phaser>(j, job);
+            else if (t == "amp") fx = std::make_unique<Amp>(j, job);
             else if (t == "rotary") fx = std::make_unique<Rotary>(j, job);
             else if (t == "autowah") fx = std::make_unique<AutoWah>(j, job, err);
             else if (t == "bitcrush") fx = std::make_unique<Bitcrush>(j, job);
