@@ -172,7 +172,9 @@ void prune() {
     double capGb = 4;
     if (const char *e = std::getenv("WAVELENGTH_TRACK_CACHE_GB")) capGb = std::max(0.0, std::atof(e));
     const uintmax_t cap = (uintmax_t)(capGb * 1e9);
-    struct Entry { fs::file_time_type t; uintmax_t size; std::string key; };
+    // from the earliest time there is: file times count from 1970 on macOS but from 2174 with GCC's library, where a
+    // plain {} is later than any file and every entry tied
+    struct Entry { fs::file_time_type t = fs::file_time_type::min(); uintmax_t size = 0; std::string key; };
     std::map<std::string, Entry> entries;
     std::error_code ec;
     for (auto &e : fs::directory_iterator(dir(), ec)) {
